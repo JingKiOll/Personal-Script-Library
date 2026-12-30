@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         B站直播间点赞-双模式
 // @namespace    http://tampermonkey.net/
-// @version      1.1
-// @description  默认模拟点击，面板按钮可手动切换模拟/API；两种直播间通用；单例面板
+// @version      1.2
+// @description  默认模拟点击，手动切换模拟/API；半透明面板样式可配置；两种直播间通用
 // @author       你
 // @match        https://live.bilibili.com/*
 // @grant        none
@@ -20,25 +20,58 @@
 
     // ② 模拟点击参数
     const CLICK_INTERVAL    = 600;  // 模拟点击间隔（毫秒）
-    const CLICK_MAX_COUNT   = 310;    // 模拟点击累计上限：0 = 不限次数
+    const CLICK_MAX_COUNT   = 0;    // 模拟点击累计上限：0 = 不限次数
 
     // ③ API 点赞参数
     const API_INTERVAL      = 2000; // API 点赞间隔（毫秒）
     const API_MAX_COUNT     = 300;  // API 成功点赞累计上限
 
-    // ④ 面板位置与外观
+    // ④ 面板位置
     const AUTO_POSITION     = true; // true = 贴在点赞行上方；false = 固定在右下角
     const FIXED_BOTTOM      = 30;   // AUTO_POSITION=false 时距底部像素
     const FIXED_RIGHT       = 30;   // AUTO_POSITION=false 时距右侧像素
     const SHOW_TEST_BTN     = false;// 是否显示「测1次」调试按钮
     const HIDE_ON_FULLSCREEN = true;// 全屏时是否隐藏面板（原生全屏 + B站网页全屏）
+
+    // ⑤ 面板样式参数（百分比均为 0–100 的数字；22 即 22%）
+    const PANEL_BG_OPACITY     = 22;      // 面板底色不透明度：未开始粉 / 运行中蓝，运行时不会覆盖成实心
+    const IDLE_BASE_COLOR      = '#fb7299';// 未开始时底色（可改其他 #RRGGBB 颜色）
+    const RUNNING_BASE_COLOR   = '#00a1d6';// 运行中底色（可改其他 #RRGGBB 颜色）
+    const PANEL_BLUR_PX        = 0;       // 面板背景模糊度（px），0 = 不模糊
+    const PANEL_BORDER_OPACITY = 58;      // 白色边框不透明度，0 = 无边框
+    const TEXT_SHADOW_OPACITY  = 85;      // 文字深色阴影强度（白字在透明底上更清晰），0 = 无阴影
+    const SUB_BADGE_BG_OPACITY = 22;      // 「模拟/API」小胶囊底色强度；计数小胶囊取其 35% 亮度底
+    const BORDER_RADIUS_PX     = 25;      // 面板圆角（px）
+    // =====================================================================
+
+    // ===== 根据上面样式参数自动拼出的 CSS（一般不用改）=====
+    function rgbaFromHex(hex, alphaPercent) {
+        const n = parseInt(String(hex).replace('#', ''), 16);
+        if (isNaN(n)) return hex;
+        const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        return 'rgba(' + r + ',' + g + ',' + b + ',' + Math.max(0, Math.min(100, alphaPercent)) / 100 + ')';
+    }
+    const TEXT_SHADOW_CSS = TEXT_SHADOW_OPACITY > 0
+        ? (function () {
+            const a = (TEXT_SHADOW_OPACITY / 100) * 0.85;
+            return '0 1px 3px rgba(0,0,0,' + a.toFixed(2) + '), 0 0 6px rgba(0,0,0,' + (a * 0.7).toFixed(2) + ')';
+        })()
+        : 'none';
+    const PANEL_BORDER_CSS = PANEL_BORDER_OPACITY > 0
+        ? '1px solid rgba(255,255,255,' + (PANEL_BORDER_OPACITY / 100) + ')'
+        : '1px solid transparent';
+    const MODE_BTN_BG = 'rgba(0,0,0,' + (SUB_BADGE_BG_OPACITY / 100) + ')';
+    const MODE_BTN_HOVER_BG = 'rgba(0,0,0,' + (Math.min(100, SUB_BADGE_BG_OPACITY * 1.6) / 100) + ')';
+    const COUNT_BG = 'rgba(255,255,255,' + ((SUB_BADGE_BG_OPACITY * 0.35) / 100) + ')';
     const PANEL_STYLE =
         'position:fixed;bottom:30px;right:30px;z-index:10000;' +
-        'background:#fb7299;color:white;padding:10px 18px;border-radius:25px;' +
+        'background:' + rgbaFromHex(IDLE_BASE_COLOR, PANEL_BG_OPACITY) + ';color:#ffffff;' +
+        'padding:10px 18px;border-radius:' + BORDER_RADIUS_PX + 'px;border:' + PANEL_BORDER_CSS + ';' +
         'font-size:14px;font-family:Arial,sans-serif;cursor:pointer;' +
-        'box-shadow:0 4px 15px rgba(0,0,0,0.3);display:flex;align-items:center;' +
-        'gap:8px;user-select:none;transition:all 0.3s';
-    // =====================================================================
+        'box-shadow:' + (PANEL_BG_OPACITY === 0 && PANEL_BORDER_OPACITY === 0 ? 'none' : '0 4px 15px rgba(0,0,0,0.12)') + ';' +
+        (PANEL_BLUR_PX > 0 ? 'backdrop-filter:blur(' + PANEL_BLUR_PX + 'px);-webkit-backdrop-filter:blur(' + PANEL_BLUR_PX + 'px);' : '') +
+        'text-shadow:' + TEXT_SHADOW_CSS + ';display:flex;align-items:center;' +
+        'gap:8px;user-select:none;transition:background-color 0.3s';
 
     // ===== 内部常量与面板归属（一般不用改）=====
     // 活动页外层是空壳，播放器/控制栏在 /blanc/<id>?liteVersion=true 的 iframe 里，
@@ -280,7 +313,7 @@
         const txt = document.getElementById('like-btn-text');
         if (ico) ico.textContent = on ? '❤️' : '🤍';
         if (txt) txt.textContent = on ? '停止' : '开始';
-        if (panel) panel.style.background = on ? '#00a1d6' : '#fb7299';
+        if (panel) panel.style.background = rgbaFromHex(on ? RUNNING_BASE_COLOR : IDLE_BASE_COLOR, PANEL_BG_OPACITY);
     }
 
     function stop(reason) {
@@ -384,9 +417,9 @@
         panel.innerHTML =
             '<span id="like-btn-icon">🤍</span>' +
             '<span id="like-btn-text">开始点赞</span>' +
-            '<span id="like-mode-switch" title="" style="display:inline-block;min-width:34px;box-sizing:border-box;text-align:center;background:rgba(0,0,0,0.2);padding:3px 8px;border-radius:12px;font-size:12px;font-weight:bold;cursor:pointer">模拟</span>' +
-            '<span id="like-counter" title="点击可清零计数" style="background:rgba(255,255,255,0.25);padding:3px 8px;border-radius:12px;font-size:12px;font-weight:bold">0</span>' +
-            (SHOW_TEST_BTN ? '<span id="bili-like-test" style="background:rgba(255,255,255,0.25);padding:3px 8px;border-radius:12px;font-size:12px">测1次</span>' : '');
+            '<span id="like-mode-switch" title="" style="display:inline-block;min-width:34px;box-sizing:border-box;text-align:center;background:' + MODE_BTN_BG + ';padding:3px 8px;border-radius:12px;font-size:12px;font-weight:bold;cursor:pointer">模拟</span>' +
+            '<span id="like-counter" title="点击可清零计数" style="background:' + COUNT_BG + ';padding:3px 8px;border-radius:12px;font-size:12px;font-weight:bold">0</span>' +
+            (SHOW_TEST_BTN ? '<span id="bili-like-test" style="background:' + COUNT_BG + ';padding:3px 8px;border-radius:12px;font-size:12px">测1次</span>' : '');
         host().appendChild(panel);
         normalDisplay = getComputedStyle(panel).display || 'flex';
         renderCount();
@@ -395,8 +428,8 @@
         syncFullscreen();
 
         const switchBtn = document.getElementById('like-mode-switch');
-        switchBtn.addEventListener('mouseenter', function () { switchBtn.style.background = 'rgba(0,0,0,0.35)'; });
-        switchBtn.addEventListener('mouseleave', function () { switchBtn.style.background = 'rgba(0,0,0,0.2)'; });
+        switchBtn.addEventListener('mouseenter', function () { switchBtn.style.background = MODE_BTN_HOVER_BG; });
+        switchBtn.addEventListener('mouseleave', function () { switchBtn.style.background = MODE_BTN_BG; });
 
         panel.addEventListener('click', function (e) {
             if (e.target.id === 'bili-like-test') {
